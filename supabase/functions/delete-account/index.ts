@@ -1,49 +1,47 @@
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { createClient } from "npm:@supabase/supabase-js@2.117.3";
+import { createAccountDeletionHandler } from "../_shared/accountDeletion.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
-
-Deno.serve(async (request) => {
-  if (request.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-
-  const authorization = request.headers.get("Authorization");
-  if (!authorization?.startsWith("Bearer ")) return json({ error: "Authentication required" }, 401);
-
+Deno.serve(createAccountDeletionHandler(() => {
   const url = Deno.env.get("SUPABASE_URL");
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!url || !anonKey || !serviceRoleKey) return json({ error: "Account deletion is not configured." }, 500);
-
-  const userClient = createClient(url, anonKey, { global: { headers: { Authorization: authorization } } });
-  const { data: { user }, error: authError } = await userClient.auth.getUser();
-  if (authError || !user) return json({ error: "Invalid or expired session." }, 401);
-
-  const admin = createClient(url, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
-  // Profile photos are in the user's own object prefix. Remove these before deleting
-  // auth.users so the database cascade and Storage cleanup both complete.
-  const { data: objects, error: listError } = await admin.storage.from("profile-photos").list(user.id, { limit: 1000 });
-  if (listError) return json({ error: "Could not clean up profile photos. No account data was deleted." }, 500);
-  if (objects?.length) {
-    const paths = objects.filter((file) => file.name && !file.id?.endsWith("/"))
-      .map((file) => `${user.id}/${file.name}`);
-    if (paths.length) {
-      const { error: removeError } = await admin.storage.from("profile-photos").remove(paths);
-      if (removeError) return json({ error: "Could not clean up profile photos. No account data was deleted." }, 500);
-    }
-  }
-
-  const { error: deleteError } = await admin.auth.admin.deleteUser(user.id);
-  if (deleteError) return json({ error: "Account deletion failed. Please try again." }, 500);
-  return json({ deleted: true }, 200);
-});
-
-function json(body: Record<string, unknown>, status: number) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  if (!url || !serviceRoleKey) throw new Error("Account deletion is not configured");
+  const admin = createClient(url, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
   });
-}
+  return {
+    async verifyUser(token) {
+      const { data, error } = await admin.auth.getUser(token);
+      if (error) {
+        if (error.status && [400, 401, 403, 422].includes(error.status)) return null;
+        throw error;
+      }
+      return data.user?.id ?? null;
+    },
+    async sessionIsActive(userId, sessionId) {
+      const { data, error } = await admin.rpc("account_deletion_session_is_active", {
+        p_user_id: userId, p_session_id: sessionId,
+      });
+      if (error) throw error;
+      return data === true;
+    },
+    async listPhotos(bucket, prefix, limit) {
+      const { data, error } = await admin.storage.from(bucket).list(prefix, {
+        limit, offset: 0, sortBy: { column: "name", order: "asc" },
+      });
+      if (error) throw error;
+      return (data ?? []).map((entry) => ({ name: entry.name, id: entry.id ?? null }));
+    },
+    async removePhotos(bucket, paths) {
+      const { error } = await admin.storage.from(bucket).remove(paths);
+      if (error) throw error;
+    },
+    async revokeSessions(token) {
+      const { error } = await admin.auth.admin.signOut(token, "global");
+      if (error) throw error;
+    },
+    async deleteUser(userId) {
+      const { error } = await admin.auth.admin.deleteUser(userId);
+      if (error) throw error;
+    },
+  };
+}));
