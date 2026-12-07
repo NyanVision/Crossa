@@ -16,7 +16,8 @@ site_url = "catchya://auth/callback"
 additional_redirect_urls = ["catchya://auth/callback", "catchya://auth/reset-password"]
 
 [functions.delete-account]
-verify_jwt = true
+# The handler checks Auth.getUser and the live Auth session, including modern JWTs.
+verify_jwt = false
 
 [functions.register-push-device]
 # The handler verifies the session with Auth.getUser, including modern signing keys.

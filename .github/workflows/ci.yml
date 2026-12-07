@@ -25,7 +25,7 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.9.6
-      - name: Typecheck push Edge Functions
-        run: deno check --no-lock --node-modules-dir=manual supabase/functions/register-push-device/index.ts supabase/functions/dispatch-push/index.ts
+      - name: Typecheck Edge Functions
+        run: deno check --no-lock --node-modules-dir=manual supabase/functions/delete-account/index.ts supabase/functions/register-push-device/index.ts supabase/functions/dispatch-push/index.ts
       - name: Bundle iOS and Android
         run: npx expo export --platform ios --platform android --output-dir dist

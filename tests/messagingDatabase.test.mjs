@@ -57,6 +57,16 @@ test('the deployed nearby-profile repair survives migration replay and repeated 
     assert.equal(rows.length, 1); assert.equal(rows[0].profile_id, B);
   }
 }));
+test('inbox and QR lookup can renew profile grants repeatedly without ambiguous conflict columns', () => fixture(async () => {
+  const token = (await db.query('select qr_token from public.profiles where id=$1', [B])).rows[0].qr_token;
+  await user(A);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const inbox = (await db.query('select * from public.my_inbox()')).rows;
+    assert.equal(inbox.length, 1); assert.equal(inbox[0].profile_id, B);
+    const profile = (await db.query('select * from public.resolve_profile_qr($1)', [token])).rows;
+    assert.equal(profile.length, 1); assert.equal(profile[0].profile_id, B);
+  }
+}));
 test('reconnect catch-up pages do not skip a backlog larger than one page', () => fixture(async () => {
   await seedMessages(225); await user(B);
   let after = '2026-11-01T12:00:00Z', afterId = messageId(1); const ids = [];
@@ -180,6 +190,21 @@ test('scheduler setup and worker secret verification are unavailable to client r
       assert.equal((await db.query("select has_function_privilege($1,$2,'execute') as allowed", [role, name])).rows[0].allowed, false);
     }
   }
+}));
+test('account deletion accepts only the matching live Auth session and is callable only by the server', () => fixture(async () => {
+  const session = 'c1000000-0000-4000-8000-000000000001';
+  await db.query('insert into auth.sessions(id,user_id) values($1,$2)', [session, A]);
+  for (const role of ['anon', 'authenticated']) {
+    assert.equal((await db.query("select has_function_privilege($1,'public.account_deletion_session_is_active(uuid,uuid)','execute') as allowed", [role])).rows[0].allowed, false);
+  }
+  await db.exec('set local role service_role');
+  const check = async (user) => (await db.query('select public.account_deletion_session_is_active($1,$2) as allowed', [user, session])).rows[0].allowed;
+  assert.equal(await check(A), true);
+  assert.equal(await check(B), false);
+  await admin(); await db.query("update auth.sessions set not_after=now()-interval '1 minute' where id=$1", [session]);
+  await db.exec('set local role service_role'); assert.equal(await check(A), false);
+  await admin(); await db.query('delete from auth.sessions where id=$1', [session]);
+  await db.exec('set local role service_role'); assert.equal(await check(A), false);
 }));
 test('the worker verification RPC accepts only the configured Vault credential', () => fixture(async () => {
   const secret = 'a'.repeat(64);

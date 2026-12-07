@@ -276,7 +276,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const deleteAccount = async () => {
     const client = requireSupabase();
     const { error: deleteError } = await client.functions.invoke("delete-account", { body: {} });
-    if (deleteError) throw deleteError;
+    if (deleteError) {
+      let message = "Account deletion did not finish. Please try again.";
+      try {
+        const detail = await deleteError.context?.json();
+        if (typeof detail?.error === "string") message = detail.error;
+      } catch { /* Use the retry message when the server response is unavailable. */ }
+      throw new Error(message);
+    }
     await client.auth.signOut();
     setUserId(null);
     setStatus("signedOut");
